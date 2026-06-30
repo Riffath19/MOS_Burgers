@@ -1,0 +1,13 @@
+const router = require('express').Router();
+const { authenticate, authorize } = require('../middleware/auth');
+const c = require('../controllers/inventoryController');
+router.get('/', authenticate, c.getIngredients);
+router.get('/alerts', authenticate, c.getAlerts);
+router.get('/transactions', authenticate, c.getTransactions);
+router.get('/purchase-orders', authenticate, c.getPurchaseOrders);
+router.post('/', authenticate, authorize('inventory'), c.createIngredient);
+router.put('/:id', authenticate, authorize('inventory'), c.updateIngredient);
+router.post('/:id/adjust', authenticate, authorize('inventory'), c.adjustStock);
+router.post('/purchase-orders', authenticate, authorize('inventory'), c.createPurchaseOrder);
+router.post('/purchase-orders/:id/receive', authenticate, authorize('inventory'), c.receivePurchaseOrder);
+module.exports = router;
