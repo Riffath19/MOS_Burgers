@@ -83,7 +83,7 @@ npm run migrate && npm run seed && npm run dev
 cd frontend && npm install && npm start
 ```
 
-**Login:** admin@mosburgers.lk / Admin@123
+
 
 ---
 
