@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getProducts, getCategories, getCustomers, createOrder } from '../../services/api';
+import { getProducts, getCategories, getCustomers, createOrder, getReceipt } from '../../services/api';
 import toast from 'react-hot-toast';
 import { Search, Plus, Minus, Trash2, User, Receipt, X, CheckCircle } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -35,13 +35,18 @@ export default function POS() {
 
   const createMutation = useMutation({
     mutationFn: createOrder,
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
       const d = res.data.data;
       toast.success(`Order ${d.orderNo} placed!`);
-      setReceipt(d);
       setCart([]); setDiscount(0); setPaidAmt(''); setCustomer(null);
       setShowPay(false);
       qc.invalidateQueries(['dashboard']);
+      try {
+        const full = await getReceipt(d.id);
+        setReceipt(full.data.data);   // full order + items + cashier + customer + store config
+      } catch {
+        setReceipt(d);                // fallback to the bare data if the fetch fails
+      }
     },
     onError: (err) => toast.error(err.response?.data?.message || 'Order failed'),
   });
@@ -66,7 +71,7 @@ export default function POS() {
       }
       return [...prev, { product_id: product.id, name: product.name, sku: product.sku,
         price: parseFloat(product.selling_price), discount_pct: parseFloat(product.discount_pct),
-        quantity: 1, image_url: product.image_url }];
+        quantity: 1, image_url: product.image_url ? `http://localhost:5000${product.image_url}` : null }];
     });
   }, []);
 
@@ -100,30 +105,115 @@ export default function POS() {
   };
 
   const printReceipt = (r) => {
-    const doc = new jsPDF({ unit: 'mm', format: [80, 200] });
-    doc.setFontSize(12); doc.setFont('helvetica','bold');
-    doc.text('MOS BURGERS', 40, 10, { align: 'center' });
-    doc.setFontSize(8); doc.setFont('helvetica','normal');
-    doc.text('45/B Galle Road, Colombo 03', 40, 15, { align: 'center' });
-    doc.text(new Date().toLocaleString(), 40, 20, { align: 'center' });
-    doc.text(`Order: ${receipt?.orderNo || r?.orderNo}`, 5, 28);
-    doc.text(`Cashier: You`, 5, 33);
-    doc.line(5, 36, 75, 36);
-    cart.forEach((item, i) => {
-      const y = 42 + i * 12;
-      doc.text(`${item.name}`, 5, y);
-      doc.text(`${item.quantity} x LKR ${fmt(item.price)}`, 5, y+5);
-      doc.text(`LKR ${fmt(item.price * item.quantity)}`, 55, y+5, { align: 'right' });
+    if (!r) return;
+    const cfg   = r.config || {};
+    const items = r.items || cart.map(i => ({
+      product_name: i.name, quantity: i.quantity, unit_price: i.price, line_total: i.price * i.quantity,
+    }));
+    const storeName = cfg.restaurant_name    || 'MOS BURGERS';
+    const storeAddr = cfg.restaurant_address || '';
+    const storePhone= cfg.restaurant_phone   || '';
+    const footerMsg = cfg.receipt_footer     || 'Thank you for choosing us!';
+
+    const orderNo   = r.order_no || r.orderNo;
+    const dateStr   = new Date(r.created_at || Date.now()).toLocaleString('en-LK');
+    const cashier   = r.cashier_name || 'N/A';
+    const custName  = r.customer_name && !r.customer_name.startsWith('Walk-in') ? r.customer_name : null;
+    const orderType = (r.order_type || 'dine_in').replace('_', ' ');
+    const tableNoV  = r.table_no || null;
+
+    const subtotalV = parseFloat(r.subtotal ?? subtotal);
+    const discAmtV  = parseFloat(r.discount_amt ?? discAmt);
+    const taxAmtV   = parseFloat(r.tax_amt ?? r.taxAmt ?? taxAmt);
+    const totalV    = parseFloat(r.total ?? total);
+    const paidV     = parseFloat(r.paid_amount ?? paidAmt ?? totalV);
+    const changeV   = parseFloat(r.change_amount ?? r.changeAmt ?? change);
+    const payMeth   = (r.payment_method || payMethod).toUpperCase();
+
+    const WIDTH = 80;           // mm, standard thermal receipt width
+    const MARGIN = 5;
+    const CONTENT_W = WIDTH - MARGIN * 2;
+
+    // ── Estimate height dynamically so nothing gets cut off ──
+    let estLines = 14 + items.length * 2;                 // header/footer/base lines
+    const doc = new jsPDF({ unit: 'mm', format: [WIDTH, Math.max(150, estLines * 5 + 40)] });
+
+    let y = 8;
+    const center = (txt, size = 10, bold = false) => {
+      doc.setFontSize(size);
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.text(txt, WIDTH / 2, y, { align: 'center' });
+      y += size * 0.42 + 1.5;
+    };
+    const line = () => { doc.setLineDash([1, 1]); doc.line(MARGIN, y, WIDTH - MARGIN, y); doc.setLineDash([]); y += 4; };
+    const row = (left, right, size = 8, bold = false) => {
+      doc.setFontSize(size);
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.text(left, MARGIN, y);
+      doc.text(right, WIDTH - MARGIN, y, { align: 'right' });
+      y += size * 0.42 + 1.8;
+    };
+
+    // ── Header ──
+    center(storeName, 13, true);
+    if (storeAddr)  center(storeAddr, 7.5);
+    if (storePhone) center(`Tel: ${storePhone}`, 7.5);
+    y += 1; line();
+
+    // ── Order meta ──
+    row('Order No:', orderNo, 8, true);
+    row('Date:', dateStr, 7.5);
+    row('Cashier:', cashier, 7.5);
+    row('Type:', orderType, 7.5);
+    if (tableNoV) row('Table:', String(tableNoV), 7.5);
+    if (custName) row('Customer:', custName, 7.5);
+    line();
+
+    // ── Items ──
+    doc.setFontSize(7.5); doc.setFont('helvetica', 'bold');
+    doc.text('ITEM', MARGIN, y);
+    doc.text('TOTAL', WIDTH - MARGIN, y, { align: 'right' });
+    y += 4;
+    doc.setFont('helvetica', 'normal');
+
+    items.forEach(it => {
+      const nameLines = doc.splitTextToSize(it.product_name || it.name, CONTENT_W - 15);
+      nameLines.forEach((ln, idx) => {
+        doc.setFontSize(8);
+        doc.text(ln, MARGIN, y);
+        if (idx === 0) {
+          doc.text(`LKR ${fmt(it.line_total ?? (it.price * it.quantity))}`, WIDTH - MARGIN, y, { align: 'right' });
+        }
+        y += 3.6;
+      });
+      doc.setFontSize(7);
+      doc.setTextColor(90);
+      doc.text(`  ${it.quantity} x LKR ${fmt(it.unit_price ?? it.price)}`, MARGIN, y);
+      doc.setTextColor(0);
+      y += 4.2;
     });
-    const base = 42 + cart.length * 12 + 4;
-    doc.line(5, base, 75, base);
-    doc.text(`Subtotal: LKR ${fmt(subtotal)}`, 5, base+6);
-    doc.text(`Tax (${TAX_RATE}%): LKR ${fmt(taxAmt)}`, 5, base+12);
-    doc.setFont('helvetica','bold');
-    doc.text(`TOTAL: LKR ${fmt(total)}`, 5, base+20);
-    doc.setFont('helvetica','normal');
-    doc.text('Thank you for choosing MOS Burgers!', 40, base+30, { align: 'center' });
-    doc.save(`receipt-${Date.now()}.pdf`);
+
+    line();
+
+    // ── Totals ──
+    row('Subtotal:', `LKR ${fmt(subtotalV)}`, 8);
+    if (discAmtV > 0) row('Discount:', `- LKR ${fmt(discAmtV)}`, 8);
+    row(`Tax (${cfg.tax_rate || TAX_RATE}%):`, `LKR ${fmt(taxAmtV)}`, 8);
+    y += 0.5; line();
+    row('TOTAL:', `LKR ${fmt(totalV)}`, 11, true);
+    y += 1; line();
+
+    // ── Payment ──
+    row('Payment Method:', payMeth, 7.5);
+    row('Amount Paid:', `LKR ${fmt(paidV)}`, 7.5);
+    row('Change:', `LKR ${fmt(changeV)}`, 7.5);
+
+    // ── Footer ──
+    y += 2; line();
+    center(footerMsg, 8, true);
+    center('Powered by MOS Burgers POS', 6.5);
+
+    doc.save(`receipt-${orderNo}.pdf`);
   };
 
   return (
@@ -152,7 +242,7 @@ export default function POS() {
           {categories.map(c => (
             <button key={c.id} onClick={() => setCat(c.slug)}
               className={`btn btn-sm flex-shrink-0 ${categoryFilter===c.slug ? 'btn-primary' : 'btn-secondary'}`}>
-              {c.icon} {c.name}
+              {c.name}
             </button>
           ))}
         </div>
@@ -163,9 +253,18 @@ export default function POS() {
             <div key={p.id}
               className={`product-card ${!p.is_available ? 'unavailable' : ''}`}
               onClick={() => addToCart(p)}>
-              <div className="aspect-square rounded-lg bg-gray-800 mb-2 overflow-hidden flex items-center justify-center text-3xl">
-                {p.image_url ? <img src={p.image_url} alt={p.name} className="w-full h-full object-cover" /> : '🍔'}
-              </div>
+              <div className="aspect-square rounded-lg bg-gray-800 mb-2 overflow-hidden flex items-center justify-center text-3xl relative">
+  <span>🍔</span>
+  {p.image_url && (
+    <img
+      src={p.image_url}
+      alt={p.name}
+      className="w-full h-full object-cover absolute inset-0"
+      onLoad={(e) => { e.target.previousSibling.style.display = 'none'; }}
+      onError={(e) => { e.target.style.display = 'none'; }}
+    />
+  )}
+</div>
               <div className="text-xs font-semibold leading-tight mb-1 truncate">{p.name}</div>
               <div className="text-amber-400 font-bold text-sm">LKR {fmt(p.selling_price)}</div>
               {p.discount_pct > 0 && <div className="text-green-400 text-xs">{p.discount_pct}% off</div>}

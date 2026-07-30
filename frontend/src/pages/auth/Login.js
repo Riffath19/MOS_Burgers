@@ -69,10 +69,7 @@ export default function Login() {
             </button>
           </form>
 
-          <div className="mt-5 p-3 rounded-lg bg-gray-800 text-xs text-gray-400 space-y-1">
-            <div className="font-semibold text-gray-300 mb-1">Demo Credentials</div>
-            <div>👤 admin@mosburgers.lk / Admin@123</div>
-          </div>
+          
         </div>
       </div>
     </div>

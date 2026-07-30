@@ -4,6 +4,7 @@ services:
   # ── MySQL Database ───────────────────────────────────────────────────────────
   db:
     image: mysql:8.0
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     container_name: mos_burgers_db
     restart: unless-stopped
     environment:
@@ -12,7 +13,7 @@ services:
       MYSQL_USER:          ${DB_USER:-mos_user}
       MYSQL_PASSWORD:      ${DB_PASSWORD:-mos_pass_123}
     ports:
-      - "3306:3306"
+      - "3307:3306"
     volumes:
       - db_data:/var/lib/mysql
       - ./database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql

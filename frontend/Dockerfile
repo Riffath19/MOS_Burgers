@@ -54,7 +54,7 @@ server {
     }
 
     # Uploads proxy
-    location /uploads/ {
+    location ^~ /uploads/ {
         proxy_pass http://api:5000/uploads/;
     }
 
